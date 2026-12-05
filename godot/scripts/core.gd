@@ -21,7 +21,11 @@ const ENEMY_TYPES := {
 	"scav": { "name": "Road Scav", "hp": 40.0, "dps": 3.0, "speed": 3.2, "salvage": [6, 12] },
 	"raider": { "name": "Raider Patrol", "hp": 90.0, "dps": 6.5, "speed": 4.0, "salvage": [12, 22] },
 	"brute": { "name": "Armored Brute", "hp": 260.0, "dps": 12.0, "speed": 2.2, "salvage": [30, 55] },
+	"boss": { "name": "ROAD TYRANT", "hp": 1500.0, "dps": 18.0, "speed": 1.5, "salvage": [150, 250], "boss": true },
 }
+
+const BOSS_EVERY_KM := 5.0
+const OFFLINE_CAP_S := 8 * 3600
 
 const CONSUMABLES := {
 	"water": { "name": "CANTEEN WATER", "thirst": 35.0 },
@@ -52,6 +56,7 @@ const ENERGY_DRAIN := 0.10
 
 static func create_game() -> Dictionary:
 	return {
+		"records": { "best_km": 0.0, "total_runs": 0 }, "last_boss_tier": 0,
 		"t": 0.0, "km": 0.0, "running": true, "game_over": false,
 		"op": { "hp": 100.0, "max_hp": 100.0, "thirst": 100.0, "max_thirst": 100.0, "hunger": 100.0, "max_hunger": 100.0, "energy": 100.0, "max_energy": 100.0 },
 		"weapon_id": "smg",
@@ -78,18 +83,23 @@ static func up_level(g: Dictionary, id: String) -> int:
 
 static func derived(g: Dictionary) -> Dictionary:
 	var w: Dictionary = WEAPONS[g["weapon_id"]]
+	var max_thirst := 100.0 + 25.0 * up_level(g, "canteen")
+	var max_hunger := 100.0 + 25.0 * up_level(g, "rationpack")
+	var o: Dictionary = g["op"]
+	var thirst_ratio: float = o["thirst"] / max_thirst if max_thirst > 0.0 else 1.0
+	var hunger_ratio: float = o["hunger"] / max_hunger if max_hunger > 0.0 else 1.0
 	var d := {
 		"w": w,
-		"dmg_mul": 1.0 + 0.12 * up_level(g, "damage"),
+		"dmg_mul": (1.0 + 0.12 * up_level(g, "damage")) * (0.85 if hunger_ratio < 0.25 else 1.0),
 		"rpm_mul": 1.0 + 0.08 * up_level(g, "firerate"),
-		"crit": w["crit"] + 0.04 * up_level(g, "optics"),
+		"crit": (w["crit"] + 0.04 * up_level(g, "optics")) * (0.5 if thirst_ratio < 0.25 else 1.0),
 		"range": w["range"] * (1.0 + 0.08 * up_level(g, "optics")),
 		"noise": w["noise"] * pow(0.75, up_level(g, "suppressor")),
 		"armor_mul": maxf(0.2, 1.0 - 0.08 * up_level(g, "armor")),
 		"dodge": minf(0.6, 0.05 * up_level(g, "reflex")),
 		"magnet_mul": 1.0 + 0.30 * up_level(g, "magnet"),
-		"max_thirst": 100.0 + 25.0 * up_level(g, "canteen"),
-		"max_hunger": 100.0 + 25.0 * up_level(g, "rationpack"),
+		"max_thirst": max_thirst,
+		"max_hunger": max_hunger,
 		"max_energy": 100.0 + 25.0 * up_level(g, "battery"),
 		"thirst_drain_mul": pow(0.92, up_level(g, "canteen")),
 		"hunger_drain_mul": pow(0.92, up_level(g, "rationpack")),
@@ -132,6 +142,12 @@ static func spawn_ahead(g: Dictionary) -> void:
 	var ambush_chance: float = b["ambush"] * (1.0 - 0.25 * up_level(g, "suppressor")) * d["noise"]
 	var dist: float = g["spawn_cursor"] + 40.0 + randf() * 120.0
 	g["enemies"].append({ "type": type, "hp": hp, "max_hp": hp, "dist": dist, "dps": base["dps"] * b["enemy_mul"], "speed": base["speed"], "alive": true })
+	var boss_tier := int(floor(g["km"] / BOSS_EVERY_KM))
+	if boss_tier > g.get("last_boss_tier", 0):
+		g["last_boss_tier"] = boss_tier
+		var bhp: float = ENEMY_TYPES["boss"]["hp"] * b["enemy_mul"] * (1.0 + g["km"] * 0.04)
+		g["enemies"].append({ "type": "boss", "hp": bhp, "max_hp": bhp, "dist": dist + 200.0, "dps": ENEMY_TYPES["boss"]["dps"] * b["enemy_mul"], "speed": ENEMY_TYPES["boss"]["speed"], "alive": true })
+		g["log"].append("!! ROAD TYRANT blocks the road !!")
 	if randf() < ambush_chance * 0.5:
 		var hp2: float = 90.0 * b["enemy_mul"]
 		g["enemies"].append({ "type": "raider", "hp": hp2, "max_hp": hp2, "dist": dist + 15.0 + randf() * 40.0, "dps": 6.5, "speed": 4.0, "alive": true })
@@ -179,7 +195,8 @@ static func combat_tick(g: Dictionary, dt: float) -> void:
 			g["log"].append("Downed %s +%d salvage" % [t["name"], gain])
 	for e in g["enemies"]:
 		if not e["alive"] or e["dist"] > 8.0: continue
-		if randf() < d["dodge"]:
+		if randf() < d["dodge"] and g["op"]["energy"] >= 5.0:
+			g["op"]["energy"] = maxf(0.0, g["op"]["energy"] - 5.0)
 			g["log"].append("Dodged!")
 			continue
 		var dmg: float = e["dps"] * d["armor_mul"] * dt
@@ -190,6 +207,8 @@ static func combat_tick(g: Dictionary, dt: float) -> void:
 		g["op"]["hp"] = 0.0
 		g["game_over"] = true
 		g["running"] = false
+		g["records"]["best_km"] = maxf(g["records"].get("best_km", 0.0), g["km"])
+		g["records"]["total_runs"] = g["records"].get("total_runs", 0) + 1
 
 
 static func scavenge_tick(g: Dictionary, dt: float) -> void:
@@ -297,3 +316,27 @@ static func step(g: Dictionary, dt: float = TICK) -> Dictionary:
 	scavenge_tick(g, dt)
 	if g["log"].size() > 30: g["log"] = g["log"].slice(-30)
 	return g
+
+
+static func serialize(g: Dictionary) -> String:
+	return JSON.stringify(g)
+
+
+static func deserialize(json: String) -> Dictionary:
+	var g := create_game()
+	var data: Variant = JSON.parse_string(json)
+	if data is Dictionary:
+		for k in g.keys():
+			if data.has(k): g[k] = data[k]
+	return g
+
+
+static func simulate_offline(g: Dictionary, seconds: float) -> Dictionary:
+	var n := mini(int(seconds), OFFLINE_CAP_S)
+	var km0: float = g["km"]
+	var sal0: int = g["salvage"]
+	var k0: int = g["kill_count"]
+	for i in n:
+		if not g["running"]: break
+		step(g, 1.0)
+	return { "seconds": n, "km_gained": g["km"] - km0, "salvage_gained": g["salvage"] - sal0, "kills": g["kill_count"] - k0, "game_over": g["game_over"] }

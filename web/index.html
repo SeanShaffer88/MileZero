@@ -20,8 +20,14 @@
   .bar label { font-size: 9px; letter-spacing: 1px; color: #9a9aa0; }
   .bar .track { height: 12px; background: #232327; border: 1px solid #3a3a40; }
   .bar .fill { height: 100%; transition: width .15s linear; }
-  #thirst .fill { background: #3f8fd2; } #hunger .fill { background: #c8a02a; } #energy .fill { background: #c8202a; }
-  #bar-hp .fill { background: #7ac74f; }
+  #hp .fill { background: #7ac74f; } #thirst .fill { background: #3f8fd2; }
+  #hunger .fill { background: #c8a02a; } #energy .fill { background: #c8202a; }
+  #overlay { position: absolute; inset: 0; display: none; flex-direction: column;
+    align-items: center; justify-content: center; gap: 14px; background: rgba(10,10,11,.88); z-index: 5; }
+  #overlay.show { display: flex; }
+  #overlay h1 { color: var(--red); font-size: 26px; letter-spacing: 3px; }
+  #overlay p { font-size: 12px; color: #b8b8be; text-align: center; line-height: 1.6; }
+  #overlay button { flex: 0 0 auto; padding: 14px 28px; font-size: 14px; }
   #view { flex: 1; position: relative; overflow: hidden; }
   canvas { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
   #log { position: absolute; left: 6px; bottom: 6px; font-size: 9px; color: #b8b8be;
@@ -49,12 +55,15 @@
   <div id="top">
     <div id="row1"><span id="biome">—</span><span id="odo">00.00 km</span></div>
     <div id="bars">
+      <div class="bar" id="hp"><label>HP</label><div class="track"><div class="fill" style="width:100%"></div></div></div>
       <div class="bar" id="thirst"><label>THIRST</label><div class="track"><div class="fill" style="width:100%"></div></div></div>
       <div class="bar" id="hunger"><label>HUNGER</label><div class="track"><div class="fill" style="width:100%"></div></div></div>
       <div class="bar" id="energy"><label>ENERGY</label><div class="track"><div class="fill" style="width:100%"></div></div></div>
     </div>
   </div>
-  <div id="view"><canvas id="cv"></canvas><div id="log"></div></div>
+  <div id="view"><canvas id="cv"></canvas><div id="log"></div>
+    <div id="overlay"><h1 id="ov-title">SIGNAL LOST</h1><p id="ov-stats"></p><button id="b-restart">NEW RUN</button></div>
+  </div>
   <div id="dock">
     <div id="btns">
       <button id="b-stim">STIM/HEAL</button>
@@ -73,7 +82,22 @@
 </div>
 <script type="module">
 import * as C from '../src/core.js';
-const g = C.createGame();
+let g = C.createGame();
+// restore save + apply offline idle progress
+try {
+  const saved = localStorage.getItem('milezero-save');
+  if (saved) {
+    const loaded = C.deserialize(saved);
+    const away = (Date.now() - (loaded.savedAt || Date.now())) / 1000;
+    if (away > 60 && loaded.running) {
+      const r = C.simulateOffline(loaded, away);
+      loaded.log.push(`While away (${Math.round(r.seconds / 60)} min): +${r.kmGained.toFixed(2)} km, +${r.salvageGained} scrap`);
+    }
+    g = loaded;
+  }
+} catch (e) { /* fresh run */ }
+setInterval(() => { g.savedAt = Date.now(); try { localStorage.setItem('milezero-save', C.serialize(g)); } catch (e) {} }, 5000);
+$('b-restart').onclick = () => { localStorage.removeItem('milezero-save'); g = C.createGame(); $('overlay').classList.remove('show'); };
 const cv = document.getElementById('cv');
 const cx = cv.getContext('2d');
 const $ = id => document.getElementById(id);
@@ -126,7 +150,8 @@ function draw() {
   for (const e of g.enemies) {
     if (!e.alive) continue;
     const y = px(e.dist), x = mid + w * 0.08 + (Math.abs(Math.sin(e.dist * 3)) * w * 0.14);
-    cx.fillStyle = '#8c2620'; cx.fillRect(x - 8, y - 16, 16, 16);
+    const s = e.type === 'boss' ? 3 : 1;
+    cx.fillStyle = e.type === 'boss' ? '#5c0f14' : '#8c2620'; cx.fillRect(x - 8 * s, y - 16 * s, 16 * s, 16 * s);
     cx.fillStyle = '#c8202a'; cx.fillRect(x - 8, y - 20, 16 * Math.max(0, e.hp / e.maxHp), 4);
   }
   const oy = h - h * 0.14;
@@ -142,7 +167,12 @@ function ui() {
   $('odo').textContent = g.gameOver ? 'SIGNAL LOST — ' + g.km.toFixed(2) + ' km' : g.km.toFixed(2).padStart(5, '0') + ' km';
   const o = g.operative, d = C.derived(g);
   const set = (id, cur, max) => { const f = $(id).querySelector('.fill'); f.style.width = (100 * cur / max) + '%'; };
+  set('hp', o.hp, o.maxHp);
   set('thirst', o.thirst, d.maxThirst); set('hunger', o.hunger, d.maxHunger); set('energy', o.energy, d.maxEnergy);
+  if (g.gameOver) {
+    $('overlay').classList.add('show');
+    $('ov-stats').innerHTML = `${g.km.toFixed(2)} km &nbsp; ${g.killCount} kills &nbsp; ${g.salvage} scrap<br>BEST ${g.records.bestKm.toFixed(2)} km`;
+  }
   $('salvage').textContent = 'SCRAP ' + g.salvage + (C.riskMultiplier(g) > 1 ? ' (x1.5 RISK)' : '');
   $('log').textContent = g.log.slice(-4).join('\n');
   document.querySelectorAll('#weapons [data-w]').forEach(b => b.classList.toggle('on', b.dataset.w === g.weaponId));

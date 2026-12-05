@@ -29,7 +29,18 @@ Enemy HP also scales `+4% / km`.
 | ENERGY | 0.10 /s (net of recharge) | abilities locked below costs |
 
 - **Risk-reward:** any meter (incl. HP) below 25% → salvage/scavenge **x1.5**.
-- Low thirst also reduces focus/crit stability (implemented as crit penalty in later pass).
+- **Low-stat combat penalties:** thirst <25% halves crit chance; hunger <25% cuts weapon damage 15%.
+- **Dodge/evade costs 5 ENERGY** (reflex implant chance, capped 60%); no energy → no evade.
+
+## Bosses & records
+
+- **ROAD TYRANT** boss blocks the road every **5 km** (scaled HP, big salvage payout 150–250).
+- Death records `bestKm` and `totalRuns` (persisted).
+
+## Persistence & idle progress
+
+- `serialize`/`deserialize` JSON save (web: localStorage; Android: `user://milezero_save.json`).
+- **Offline progress:** `simulateOffline(g, seconds)` re-marches the road while away, capped at **8 h**.
 
 ## Consumables
 

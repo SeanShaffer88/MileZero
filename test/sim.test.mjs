@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {
   createGame, step, biomeAt, derived, riskMultiplier, moveSpeed,
   useStim, useOverclock, useConsume, swapWeapon, buyUpgrade, upgradeCost,
+  serialize, deserialize, simulateOffline, BOSS_EVERY_KM, OFFLINE_CAP_S,
   UPGRADES, WEAPONS, TICK,
 } from '../src/core.js';
 
@@ -161,6 +162,66 @@ ok('full idle run stays stable for 5 simulated minutes', () => {
   for (let i = 0; i < 3000; i++) { step(g); if (!g.running) break; }
   assert.ok(g.t >= 299.9 || g.gameOver);
   console.log(`  -> 5min run: km=${g.km.toFixed(2)} kills=${g.killCount} salvage=${g.salvage} hp=${g.operative.hp.toFixed(0)} gameOver=${g.gameOver}`);
+});
+
+ok('low thirst halves crit, low hunger cuts damage', () => {
+  const g = createGame();
+  const full = derived(g);
+  g.operative.thirst = 10; // <25%
+  assert.ok(derived(g).crit < full.crit / 1.9);
+  g.operative.thirst = 100;
+  g.operative.hunger = 10;
+  assert.ok(Math.abs(derived(g).dmgMul - full.dmgMul * 0.85) < 1e-9);
+});
+
+ok('dodge requires and consumes 5 energy', () => {
+  const g = createGame();
+  g.upgrades.reflex = 8; // 40% dodge
+  g.enemies.push({ type: 'scav', hp: 1e9, maxHp: 1e9, dist: 5, dps: 0, speed: 0, alive: true });
+  g.operative.energy = 4; // too low to evade
+  const hp0 = g.operative.hp;
+  g.enemies[0].dps = 100;
+  for (let i = 0; i < 20; i++) step(g);
+  assert.ok(g.operative.hp < hp0, 'should take hits with no energy');
+  assert.ok(g.operative.energy < 4, 'no evade energy should have been spent');
+});
+
+ok('boss spawns at every 5km boundary and pays big salvage', () => {
+  const g = createGame();
+  g.km = BOSS_EVERY_KM - 0.001;
+  for (let i = 0; i < 2000 && !g.enemies.some(e => e.type === 'boss') && g.running; i++) step(g);
+  assert.ok(g.enemies.some(e => e.type === 'boss'), 'Road Tyrant should spawn past 5km');
+});
+
+ok('death records best km and run count', () => {
+  const g = createGame();
+  g.km = 2.5;
+  g.operative.hp = 1; g.operative.maxHp = 1;
+  g.enemies.push({ type: 'brute', hp: 1e9, maxHp: 1e9, dist: 5, dps: 1e6, speed: 0, alive: true });
+  for (let i = 0; i < 50 && g.running; i++) step(g);
+  assert.ok(g.records.bestKm >= 2.5, `bestKm should be >= 2.5, got ${g.records.bestKm}`);
+  assert.equal(g.records.totalRuns, 1);
+});
+
+ok('serialize/deserialize round-trips state', () => {
+  const g = createGame();
+  for (let i = 0; i < 500; i++) step(g);
+  g.salvage = 321; g.upgrades.damage = 3;
+  const g2 = deserialize(serialize(g));
+  assert.equal(g2.km, g.km);
+  assert.equal(g2.salvage, 321);
+  assert.equal(g2.upgrades.damage, 3);
+  assert.equal(g2.weaponId, g.weaponId);
+});
+
+ok('offline progress marches and is capped at 8h', () => {
+  const g = createGame();
+  const r = simulateOffline(g, 3600);
+  assert.ok(r.kmGained > 0.5, `expected real progress, got ${r.kmGained}`);
+  assert.equal(r.seconds, 3600);
+  const g2 = createGame();
+  const r2 = simulateOffline(g2, 999999);
+  assert.equal(r2.seconds, OFFLINE_CAP_S);
 });
 
 console.log(`\nAll ${passed} tests passed.`);

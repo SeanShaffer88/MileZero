@@ -75,8 +75,46 @@ func _init() -> void:
 			if not g["running"]: break
 		assert(g["t"] >= 299.9 or g["game_over"])
 		print("  -> 5min run: km=%.2f kills=%d salvage=%d hp=%.0f game_over=%s" % [g["km"], g["kill_count"], g["salvage"], g["op"]["hp"], g["game_over"]]))
+	_test("low thirst halves crit, low hunger cuts damage", func():
+		var g := Core.create_game()
+		var full_crit: float = Core.derived(g)["crit"]
+		g["op"]["thirst"] = 10.0
+		assert(Core.derived(g)["crit"] < full_crit * 0.6)
+		g["op"]["thirst"] = 100.0
+		g["op"]["hunger"] = 10.0
+		assert(Core.derived(g)["dmg_mul"] < 0.9))
+	_test("boss spawns at 5km boundary", func():
+		var g := Core.create_game()
+		g["km"] = Core.BOSS_EVERY_KM - 0.001
+		for i in 2000:
+			if g["enemies"].any(func(e): return e["type"] == "boss") or not g["running"]: break
+			Core.step(g)
+		assert(g["enemies"].any(func(e): return e["type"] == "boss")))
+	_test("death records best km", func():
+		var g := Core.create_game()
+		g["km"] = 2.5
+		g["op"]["hp"] = 1.0
+		g["op"]["max_hp"] = 1.0
+		g["enemies"].append({ "type": "brute", "hp": 1e9, "max_hp": 1e9, "dist": 5.0, "dps": 1e6, "speed": 0.0, "alive": true })
+		for i in 50:
+			if not g["running"]: break
+			Core.step(g)
+		assert(g["records"]["best_km"] >= 2.5 and g["records"]["total_runs"] == 1))
+	_test("serialize/deserialize round-trips", func():
+		var g := Core.create_game()
+		for i in 500: Core.step(g)
+		g["salvage"] = 321
+		g["upgrades"]["damage"] = 3
+		var g2 := Core.deserialize(Core.serialize(g))
+		assert(is_equal_approx(g2["km"], g["km"]) and g2["salvage"] == 321 and g2["upgrades"]["damage"] == 3))
+	_test("offline progress marches, capped at 8h", func():
+		var g := Core.create_game()
+		var r: Dictionary = Core.simulate_offline(g, 3600.0)
+		assert(r["km_gained"] > 0.5 and r["seconds"] == 3600)
+		var g2 := Core.create_game()
+		assert(Core.simulate_offline(g2, 999999.0)["seconds"] == Core.OFFLINE_CAP_S))
 	print("\nAll %d GDScript tests passed." % passed)
-	quit(0 if passed == 13 else 1)
+	quit(0 if passed == 18 else 1)
 
 
 func _test(name: String, fn: Callable) -> void:

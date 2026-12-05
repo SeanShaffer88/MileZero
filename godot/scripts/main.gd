@@ -18,12 +18,42 @@ var stim_btn: Button
 var over_btn: Button
 var consume_btn: Button
 var upgrade_grid: GridContainer
+var overlay: PanelContainer
+var ov_stats: Label
+const SAVE_PATH := "user://milezero_save.json"
 
 
 func _ready() -> void:
-	g = Core.create_game()
+	g = _load_or_new()
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	_build_ui()
+
+
+func _load_or_new() -> Dictionary:
+	var ng := Core.create_game()
+	if FileAccess.file_exists(SAVE_PATH):
+		var f := FileAccess.open(SAVE_PATH, FileAccess.READ)
+		var saved: Dictionary = Core.deserialize(f.get_as_text())
+		f.close()
+		var away: float = (Time.get_unix_time_from_system() - saved.get("saved_at", 0.0))
+		if away > 60.0 and saved.get("running", false):
+			var r: Dictionary = Core.simulate_offline(saved, away)
+			saved["log"].append("While away (%d min): +%.2f km, +%d scrap" % [int(r["seconds"] / 60.0), r["km_gained"], r["salvage_gained"]])
+		return saved
+	return ng
+
+
+func _save() -> void:
+	g["saved_at"] = Time.get_unix_time_from_system()
+	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	f.store_string(Core.serialize(g))
+	f.close()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		_save()
+		get_tree().quit()
 
 
 func _process(delta: float) -> void:
@@ -34,8 +64,10 @@ func _process(delta: float) -> void:
 		Core.step(g, dt)
 		acc -= dt
 	_refresh_ui()
-	if g["game_over"]:
-		odo_label.text = "SIGNAL LOST — %.2f km" % g["km"]
+	if g["game_over"] and not overlay.visible:
+		overlay.visible = true
+		ov_stats.text = "%.2f km   %d kills   %d scrap\nBEST %.2f km" % [g["km"], g["kill_count"], g["salvage"], g["records"].get("best_km", 0.0)]
+		_save()
 
 
 func _build_ui() -> void:
@@ -64,7 +96,7 @@ func _build_ui() -> void:
 	var row2 := HBoxContainer.new()
 	row2.add_theme_constant_override("separation", 16)
 	top_v.add_child(row2)
-	for id in ["thirst", "hunger", "energy"]:
+	for id in ["hp", "thirst", "hunger", "energy"]:
 		var vb := VBoxContainer.new()
 		vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var lab := Label.new()
@@ -114,6 +146,30 @@ func _build_ui() -> void:
 	salvage_label = Label.new()
 	salvage_label.add_theme_font_size_override("font_size", 28)
 	row3.add_child(salvage_label)
+
+	# --- game over overlay ---
+	overlay = PanelContainer.new()
+	overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	overlay.visible = false
+	add_child(overlay)
+	var ov := VBoxContainer.new()
+	overlay.add_child(ov)
+	var title := Label.new()
+	title.text = "SIGNAL LOST"
+	title.add_theme_font_size_override("font_size", 64)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	ov.add_child(title)
+	ov_stats = Label.new()
+	ov_stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	ov.add_child(ov_stats)
+	var restart := Button.new()
+	restart.text = "NEW RUN"
+	restart.pressed.connect(func():
+		DirAccess.remove_absolute(SAVE_PATH)
+		g = Core.create_game()
+		overlay.visible = false
+		_refill_upgrades())
+	ov.add_child(restart)
 
 	# --- slide-up drawer ---
 	drawer = PanelContainer.new()
@@ -166,6 +222,8 @@ func _refresh_ui() -> void:
 	biome_label.text = b["name"]
 	odo_label.text = "%05.2f km" % g["km"]
 	var o: Dictionary = g["op"]
+	bars["hp"].max_value = o["max_hp"]
+	bars["hp"].value = o["hp"]
 	bars["thirst"].max_value = o["max_thirst"]
 	bars["thirst"].value = o["thirst"]
 	bars["hunger"].max_value = o["max_hunger"]
@@ -215,8 +273,10 @@ class RoadView extends Control:
 				continue
 			var py := size.y - clampf((e["dist"] / 900.0), 0.0, 1.0) * size.y
 			var ex := cx + 60.0 + (hash(e["dist"]) % 120)
-			draw_rect(Rect2(ex - 16, py - 32, 32, 32), Color(0.55, 0.15, 0.12))
-			draw_rect(Rect2(ex - 16, py - 40, 32, 8), Color(0.7, 0.2, 0.15) * (e["hp"] / e["max_hp"]))
+			var sc: float = 3.0 if e["type"] == "boss" else 1.0
+			var col := Color(0.36, 0.06, 0.08) if e["type"] == "boss" else Color(0.55, 0.15, 0.12)
+			draw_rect(Rect2(ex - 16 * sc, py - 32 * sc, 32 * sc, 32 * sc), col)
+			draw_rect(Rect2(ex - 16 * sc, py - 40 * sc, 32 * sc, 8), Color(0.7, 0.2, 0.15) * (e["hp"] / e["max_hp"]))
 		# operative (bottom center)
 		var oy := size.y - 140.0
 		draw_rect(Rect2(cx - 20, oy - 44, 40, 44), Color(0.12, 0.16, 0.22)) # body

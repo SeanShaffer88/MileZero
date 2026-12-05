@@ -19,6 +19,7 @@ export const ENEMY_TYPES = {
   scav: { name: 'Road Scav', hp: 40, dps: 3.0, speed: 3.2, salvage: [6, 12] },
   raider: { name: 'Raider Patrol', hp: 90, dps: 6.5, speed: 4.0, salvage: [12, 22] },
   brute: { name: 'Armored Brute', hp: 260, dps: 12.0, speed: 2.2, salvage: [30, 55] },
+  boss: { name: 'ROAD TYRANT', hp: 1500, dps: 18.0, speed: 1.5, salvage: [150, 250], boss: true },
 };
 
 export const CONSUMABLES = {
@@ -50,8 +51,13 @@ export function biomeAt(km) {
   return BIOMES.find(b => km >= b.from && km < b.to);
 }
 
+export const BOSS_EVERY_KM = 5;
+export const OFFLINE_CAP_S = 8 * 3600; // idle progress capped at 8h
+
 export function createGame() {
   return {
+    records: { bestKm: 0, totalRuns: 0 },
+    lastBossTier: 0,
     t: 0, // seconds elapsed
     km: 0,
     running: true,
@@ -84,18 +90,22 @@ export function upLevel(g, id) { return g.upgrades[id] || 0; }
 export function derived(g) {
   const L = id => upLevel(g, id);
   const w = WEAPONS[g.weaponId];
-  const dmgMul = 1 + 0.12 * L('damage');
+  const maxThirst = 100 + 25 * L('canteen');
+  const maxHunger = 100 + 25 * L('rationpack');
+  const maxEnergy = 100 + 25 * L('battery');
+  const o = g.operative;
+  // low hydration destabilizes aim (crit halved); low rations weaken recoil control (dmg -15%)
+  const thirstRatio = maxThirst > 0 ? o.thirst / maxThirst : 1;
+  const hungerRatio = maxHunger > 0 ? o.hunger / maxHunger : 1;
+  const dmgMul = (1 + 0.12 * L('damage')) * (hungerRatio < 0.25 ? 0.85 : 1);
   const rpmMul = 1 + 0.08 * L('firerate');
   const reloadMul = Math.max(0.4, 1 - 0.10 * L('reload'));
-  const crit = w.crit + 0.04 * L('optics');
+  const crit = (w.crit + 0.04 * L('optics')) * (thirstRatio < 0.25 ? 0.5 : 1);
   const range = w.range * (1 + 0.08 * L('optics'));
   const noise = w.noise * Math.pow(0.75, L('suppressor'));
   const armorMul = Math.max(0.2, 1 - 0.08 * L('armor'));
   const dodge = Math.min(0.6, 0.05 * L('reflex'));
   const magnetMul = 1 + 0.30 * L('magnet');
-  const maxThirst = 100 + 25 * L('canteen');
-  const maxHunger = 100 + 25 * L('rationpack');
-  const maxEnergy = 100 + 25 * L('battery');
   const thirstDrainMul = Math.pow(0.92, L('canteen'));
   const hungerDrainMul = Math.pow(0.92, L('rationpack'));
   const rechargeMul = 1 + 0.12 * L('battery');
@@ -155,6 +165,14 @@ export function spawnAhead(g) {
   const ambushChance = b.ambush * (1 - 0.25 * upLevel(g, 'suppressor')) * d.noise;
   const dist = g.spawnCursor + 40 + Math.random() * 120;
   g.enemies.push({ type, hp, maxHp: hp, dist, dps: base.dps * b.enemyMul, speed: base.speed, alive: true });
+  // boss every BOSS_EVERY_KM km: the Road Tyrant blocks the road
+  const bossTier = Math.floor(g.km / BOSS_EVERY_KM);
+  if (bossTier > (g.lastBossTier || 0)) {
+    g.lastBossTier = bossTier;
+    const bhp = ENEMY_TYPES.boss.hp * b.enemyMul * (1 + g.km * 0.04);
+    g.enemies.push({ type: 'boss', hp: bhp, maxHp: bhp, dist: dist + 200, dps: ENEMY_TYPES.boss.dps * b.enemyMul, speed: ENEMY_TYPES.boss.speed, alive: true });
+    g.log.push('!! ROAD TYRANT blocks the road !!');
+  }
   if (Math.random() < ambushChance * 0.5) {
     g.enemies.push({ type: 'raider', hp: 90 * b.enemyMul, maxHp: 90 * b.enemyMul, dist: dist + 15 + Math.random() * 40, dps: 6.5, speed: 4.0, alive: true });
   }
@@ -205,14 +223,42 @@ export function combatTick(g, dt) {
   // enemies in melee range damage the operative
   for (const e of g.enemies) {
     if (!e.alive || e.dist > 8) continue;
-    if (Math.random() < d.dodge) { g.log.push('Dodged!'); continue; }
+    if (Math.random() < d.dodge && g.operative.energy >= 5) {
+      g.operative.energy = Math.max(0, g.operative.energy - 5); // evade costs energy
+      g.log.push('Dodged!');
+      continue;
+    }
     const dmg = e.dps * d.armorMul * dt;
     g.operative.hp -= dmg;
     g.stats.damageTaken += dmg;
   }
   // reap enemies that charged past
   g.enemies = g.enemies.filter(e => e.alive && e.dist > -60);
-  if (g.operative.hp <= 0) { g.operative.hp = 0; g.gameOver = true; g.running = false; }
+  if (g.operative.hp <= 0) {
+    g.operative.hp = 0;
+    g.gameOver = true;
+    g.running = false;
+    g.records.bestKm = Math.max(g.records.bestKm || 0, g.km);
+    g.records.totalRuns = (g.records.totalRuns || 0) + 1;
+  }
+}
+
+// ---- persistence (Android save games / web localStorage) ----
+export function serialize(g) { return JSON.stringify(g); }
+
+export function deserialize(json) {
+  const g = createGame();
+  const data = JSON.parse(json);
+  for (const k of Object.keys(g)) if (k in data) g[k] = data[k];
+  return g;
+}
+
+// ---- idle/offline progress: march continues while away, capped ----
+export function simulateOffline(g, seconds) {
+  const n = Math.min(Math.floor(seconds), OFFLINE_CAP_S);
+  const km0 = g.km, sal0 = g.salvage, k0 = g.killCount;
+  for (let i = 0; i < n && g.running; i++) step(g, 1.0);
+  return { seconds: n, kmGained: g.km - km0, salvageGained: g.salvage - sal0, kills: g.killCount - k0, gameOver: g.gameOver };
 }
 
 // ---- pickups / scavenge ----

@@ -1,0 +1,11 @@
+{
+  "name": "milezero",
+  "version": "0.1.0",
+  "description": "MileZero — portrait-mode pixel-art idle survival RPG (Android / Godot 4).",
+  "type": "module",
+  "scripts": {
+    "test": "node test/sim.test.mjs",
+    "serve": "python3 -m http.server 8000"
+  },
+  "license": "MIT"
+}
